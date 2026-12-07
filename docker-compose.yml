@@ -31,3 +31,40 @@ services:
       SINGLE_USER_CREDENTIALS_PASSWORD: adminadmin1234
     depends_on:
       - kafka
+
+  mysql:
+    image: mysql:8.4
+    container_name: football-mysql
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: football
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+
+  
+  
+  
+  spark:
+    image: apache/spark:4.0.1
+    container_name: football-spark
+    user: root
+    restart: on-failure
+    volumes:
+      - ./Spark:/opt/spark/work-dir
+    command: >
+      /opt/spark/bin/spark-submit
+      --master local[*]
+      --packages org.apache.spark:spark-sql-kafka-0-10_2.13:4.0.1,com.mysql:mysql-connector-j:8.3.0
+      --conf spark.jars.ivy=/tmp/.ivy2
+      /opt/spark/work-dir/spark.py
+    depends_on:
+      - kafka
+      - mysql
+
+
+
+volumes:
+  mysql_data:

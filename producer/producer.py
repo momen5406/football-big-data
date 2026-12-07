@@ -1,57 +1,41 @@
-import time
+from kafka import KafkaProducer
 import json
+import time
 from pathlib import Path
 
-from confluent_kafka import Producer
+# Kafka topic
+topic = "football.raw.events"
 
+# football.processed.events
+# Dataset path
+file_path = Path(__file__).resolve().parent.parent / "data" / "football_events.json"
 
-KAFKA_BOOTSTRAP_SERVERS = "localhost:9092"
-RAW_EVENTS_TOPIC = "football.raw.events"
+# Create Kafka Producer
+producer = KafkaProducer(
+    bootstrap_servers="localhost:9092",
+    value_serializer=lambda v: json.dumps(v, ensure_ascii=False).encode("utf-8")
+)
 
+try:
+    # Read the events
+    with open(file_path, encoding="utf-8-sig") as f:
+        events = json.load(f)
 
-class FootballKafkaProducer:
-  def __init__(self):
-    self.producer = Producer({
-      'bootstrap.servers': KAFKA_BOOTSTRAP_SERVERS
-    })
+    print("Total events:", len(events))
 
-  def publish_event(self, event):
-    self.producer.produce(
-      topic=RAW_EVENTS_TOPIC,
-      key=str(event['fixture_id']),
-      value=json.dumps(event, ensure_ascii=False)
-    )
-
-  def flush(self):
-    remaining = self.producer.flush(timeout=30)
-
-    if remaining:
-      raise RuntimeError(f"{remaining} messages were not delivered")
-
-
-if __name__ == "__main__":
-  project_folder = Path(__file__).resolve().parent.parent
-  json_file = project_folder / "data" / "football_events.json"
-
-  with json_file.open(encoding="utf-8-sig") as file:
-    events = json.load(file)
-
-  print(f"Loaded {len(events)} events")
-  print(f"First event: {events[0]['event_type']}")
-  
-  producer = FootballKafkaProducer()
-
-  try:
+    # Send events one by one
     for number, event in enumerate(events, start=1):
-      producer.publish_event(event)
+        producer.send(topic, key=str(event["fixture_id"]).encode("utf-8"), value=event)
+        print(f"Sent {number}/{len(events)} | {event['event_minute']}' | {event['team_name']} | {event['event_type']}")
 
-      print(
-          f"Queued {number}/{len(events)} | "
-          f"{event['event_minute']}' | {event['team_name']} | {event['event_type']}"
-      )
+        # Wait 2 seconds before the next event
+        if number < len(events):
+            time.sleep(0.05)
 
-      if number < len(event):
-        time.sleep(2)
-
-  finally:
+    # Make sure all messages are sent
     producer.flush()
+
+finally:
+    producer.close()
+
+print("All events sent successfully!")
