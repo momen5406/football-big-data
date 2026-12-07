@@ -6,7 +6,10 @@ from pathlib import Path
 # Kafka topic
 topic = "football.raw.events"
 
+<<<<<<< Updated upstream
 # football.processed.events
+=======
+>>>>>>> Stashed changes
 # Dataset path
 file_path = Path(__file__).resolve().parent.parent / "data" / "football_events.json"
 

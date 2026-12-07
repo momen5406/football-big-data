@@ -19,10 +19,17 @@ BASE_URL = "https://v3.football.api-sports.io"
 HEADERS = {"x-apisports-key": API_KEY}
 
 # Dates to collect finished matches
+<<<<<<< Updated upstream
 DATES = ["2026-12-03", "2026-12-04"]
 
 # Maximum API requests per execution
 MAX_REQUESTS = 80
+=======
+DATES = [ "2026-12-07", "2026-12-06", "2026-12-05" ]
+
+# Maximum API requests per execution
+MAX_REQUESTS = 100
+>>>>>>> Stashed changes
 
 # Delay between successful fixture requests
 REQUEST_DELAY = 6
