@@ -456,6 +456,7 @@ elif page == "Goals Analysis":
 
     if not half_df.empty:
 
+        half_df = half_df.sort_values("half_order")
         half_df["goals"] = pd.to_numeric(
             half_df["goals"],
             errors="coerce"
@@ -481,6 +482,8 @@ elif page == "Goals Analysis":
     st.markdown("### Goals by Time Interval")
 
     if not interval_df.empty:
+
+        interval_df = interval_df.sort_values("interval_order")
 
         interval_df["goals"] = pd.to_numeric(
             interval_df["goals"],

@@ -54,7 +54,7 @@ schema = (
     StructType()
     .add("fixture_id", LongType())
     .add("event_minute", IntegerType())
-    .add("extra_minute", StringType())
+    .add("extra_minute", IntegerType())
     .add("half", StringType())
     .add("team_id", LongType())
     .add("team_name", StringType())
@@ -84,34 +84,29 @@ df = (
     .load()
     .select(from_json(col("value").cast("string"), schema).alias("data"))
     .select("data.*")
-    .withColumn(
-        "extra_minute",
-        col("extra_minute").cast(IntegerType())
-    )
-)
-# df = (
-#     spark.readStream
-#     .format("kafka")
-#     .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP_SERVERS)
-#     .option("subscribe", KAFKA_TOPIC)
-#     .option("startingOffsets", "earliest")
-#     .load()
-#     # NiFi publishes one JSON object per Kafka message (in the "value" column)
-#     .select(from_json(col("value").cast("string"), schema).alias("data"))
-#     .select("data.*")
-
     
-# )
+)
 
-# Safety filter: drop rows that could not be parsed
-events = df.filter(
-    col("fixture_id").isNotNull() & col("event_minute").isNotNull()
+events = (
+    df.filter(
+        col("fixture_id").isNotNull() & col("event_minute").isNotNull()
+    )
+    .dropDuplicates([
+        "fixture_id",
+        "event_minute",
+        "extra_minute",
+        "team_id",
+        "event_type",
+        "event_detail",
+        "player_id",
+        "player_name",
+        "comments",
+    ])
 )
 
 
 # ==========================================
 # 5. FILTER EVENT TYPES
-# NiFi already upper-cased event_type / event_detail
 # ==========================================
 
 goals = events.filter(
@@ -151,6 +146,47 @@ def write_to_mysql(table, mode):
 
     return write
 
+def upsert_to_mysql(table, key_columns):
+
+    def write(batch_df, batch_id):
+        rows = batch_df.collect()
+        if not rows:
+            return
+
+        cols = batch_df.columns
+        col_list = ", ".join(f"`{c}`" for c in cols)
+        placeholders = ", ".join(["?"] * len(cols))
+        updates = ", ".join(
+            f"`{c}`=VALUES(`{c}`)" for c in cols if c not in key_columns
+        )
+        sql = (
+            f"INSERT INTO `{table}` ({col_list}) VALUES ({placeholders}) "
+            f"ON DUPLICATE KEY UPDATE {updates}"
+        )
+
+        jvm = spark.sparkContext._gateway.jvm
+        loader = jvm.java.lang.Thread.currentThread().getContextClassLoader()
+        driver = loader.loadClass("com.mysql.cj.jdbc.Driver").newInstance()
+        props = jvm.java.util.Properties()
+        props.setProperty("user", MYSQL_USER)
+        props.setProperty("password", MYSQL_PASSWORD)
+        conn = driver.connect(MYSQL_URL, props)
+
+        try:
+            conn.setAutoCommit(False)
+            stmt = conn.prepareStatement(sql)
+            for r in rows:
+                for i, v in enumerate(r, start=1):
+                    stmt.setObject(i, v)
+                stmt.addBatch()
+            stmt.executeBatch()
+            conn.commit()
+            stmt.close()
+        finally:
+            conn.close()
+
+    return write
+
 
 # ==========================================
 # 7. ANALYSIS 1: ALL MATCH EVENTS
@@ -174,29 +210,46 @@ q_events = (
 # 8. ANALYSIS 2: GOALS BY TIME INTERVAL
 # ==========================================
 
+goals_with_actual_minute = goals.withColumn(
+    "actual_minute",
+    coalesce(col("event_minute"), lit(0)) +
+    coalesce(col("extra_minute"), lit(0))
+)
+
 interval = (
-    when(col("event_minute") <= 15, "01-15")
-    .when(col("event_minute") <= 30, "16-30")
-    .when(col("event_minute") <= 45, "31-45")
-    .when(col("event_minute") <= 60, "46-60")
-    .when(col("event_minute") <= 75, "61-75")
-    .when(col("event_minute") <= 90, "76-90")
+    when(col("actual_minute") <= 15, "01-15")
+    .when(col("actual_minute") <= 30, "16-30")
+    .when(col("actual_minute") <= 45, "31-45")
+    .when(col("actual_minute") <= 60, "46-60")
+    .when(col("actual_minute") <= 75, "61-75")
+    .when(col("actual_minute") <= 90, "76-90")
     .otherwise("90+")
 )
 
+interval_order = (
+    when(col("actual_minute") <= 15, 1)
+    .when(col("actual_minute") <= 30, 2)
+    .when(col("actual_minute") <= 45, 3)
+    .when(col("actual_minute") <= 60, 4)
+    .when(col("actual_minute") <= 75, 5)
+    .when(col("actual_minute") <= 90, 6)
+    .otherwise(7)
+)
+
 goals_by_interval = (
-    goals
-    .groupBy(interval.alias("time_interval"))
-    .agg(
-        count("*").alias("goals")
-    )
+    goals_with_actual_minute
+    .withColumn("time_interval", interval)
+    .withColumn("interval_order", interval_order)
+    .groupBy("time_interval", "interval_order")
+    .agg(count("*").alias("goals"))
+    .orderBy("interval_order")
 )
 
 q_interval = (
     goals_by_interval.writeStream
     .outputMode("complete")
     .foreachBatch(
-        write_to_mysql("goals_by_interval", "overwrite")
+        upsert_to_mysql("goals_by_interval", ["interval_order"])
     )
     .option(
         "checkpointLocation",
@@ -212,17 +265,19 @@ q_interval = (
 
 goals_by_half = (
     goals
-    .groupBy("half")
-    .agg(
-        count("*").alias("goals")
+    .withColumn(
+        "half_order",
+        when(col("half") == "First Half", 1).otherwise(2)
     )
+    .groupBy("half", "half_order")
+    .agg(count("*").alias("goals"))
 )
 
 q_half = (
     goals_by_half.writeStream
     .outputMode("complete")
     .foreachBatch(
-        write_to_mysql("goals_by_half", "overwrite")
+        upsert_to_mysql("goals_by_half", ["half_order"])
     )
     .option(
         "checkpointLocation",
@@ -272,7 +327,7 @@ q_home_away = (
     home_away_stats.writeStream
     .outputMode("complete")
     .foreachBatch(
-        write_to_mysql("home_away_stats", "overwrite")
+        upsert_to_mysql("home_away_stats", ["team_side"])
     )
     .option(
         "checkpointLocation",
@@ -306,7 +361,7 @@ q_scorers = (
     top_scorers.writeStream
     .outputMode("complete")
     .foreachBatch(
-        write_to_mysql("top_scorers", "overwrite")
+        upsert_to_mysql("top_scorers", ["player_id"])
     )
     .option(
         "checkpointLocation",
@@ -347,7 +402,7 @@ q_cards = (
     team_cards.writeStream
     .outputMode("complete")
     .foreachBatch(
-        write_to_mysql("team_cards", "overwrite")
+        upsert_to_mysql("team_cards", ["team_id"])
     )
     .option(
         "checkpointLocation",
